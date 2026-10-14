@@ -264,7 +264,7 @@ evpl_socket_tcp_connect(
     struct evpl_bind *bind)
 {
     struct evpl_socket     *s = evpl_bind_private(bind);
-    int                     rc, yes = 1;
+    int                     rc, yes = 1, connect_errno = 0;
     struct sockaddr_storage ss;
     socklen_t               sslen = sizeof(ss);
     int                     rc_getsockname;
@@ -274,10 +274,14 @@ evpl_socket_tcp_connect(
     evpl_socket_abort_if(s->fd < 0, "Failed to create tcp socket: %s", strerror(
                              errno));
 
+    /* A refused or unreachable peer is an ordinary outcome for a client (a
+     * collector or server not up yet), not a reason to take the process down:
+     * finish setting the bind up, then close it, so its owner gets the usual
+     * disconnect notification and can retry. */
     rc = connect(s->fd, bind->remote->addr, bind->remote->addrlen);
-
-    evpl_socket_abort_if(rc < 0 && errno != EINPROGRESS,
-                         "Failed to connect tcp socket: %s", strerror(errno));
+    if (rc < 0 && errno != EINPROGRESS) {
+        connect_errno = errno;
+    }
 
 
     rc_getsockname = getsockname(s->fd, (struct sockaddr *) &ss, &sslen);
@@ -300,6 +304,11 @@ evpl_socket_tcp_connect(
 
     evpl_event_read_interest(evpl, &s->event);
     evpl_event_write_interest(evpl, &s->event);
+
+    if (connect_errno) {
+        evpl_socket_info("tcp connect failed: %s", strerror(connect_errno));
+        evpl_close(evpl, bind);
+    }
 
 } /* evpl_socket_tcp_connect */
 

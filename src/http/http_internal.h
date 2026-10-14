@@ -103,23 +103,24 @@ struct evpl_http_request {
 };
 
 struct evpl_http_conn {
-    int                       is_server;
+    int                                is_server;
     enum evpl_http_proto proto;
     enum evpl_http_version version;        /* requested version (client) */
-    int                       connected;   /* bind handshake/connect done */
-    struct evpl_http_server  *server;
-    struct evpl_http_agent   *agent;
-    struct evpl_bind         *bind;
-    struct evpl_deferral      flush;
-    struct evpl_http_request *current_request;
-    struct evpl_http_request *pending_requests;
-    struct evpl_http2_conn   *h2;          /* NULL unless proto == H2 */
-    void                     *private_data;
+    int                                connected; /* bind handshake/connect done */
+    struct evpl_http_server           *server;
+    struct evpl_http_agent            *agent;
+    struct evpl_bind                  *bind;
+    struct evpl_deferral               flush;
+    struct evpl_http_request          *current_request;
+    struct evpl_http_request          *pending_requests;
+    struct evpl_http2_conn            *h2; /* NULL unless proto == H2 */
+    void                              *private_data;
+    evpl_http_client_closed_callback_t closed_callback;   /* client only */
     /* Agent-wide live-connection list (agent->conns): every conn's bind holds
      * notify callbacks that dereference the agent, so evpl_http_destroy must
      * be able to find and retire them before the agent is freed. */
-    struct evpl_http_conn    *prev;
-    struct evpl_http_conn    *next;
+    struct evpl_http_conn             *prev;
+    struct evpl_http_conn             *next;
 };
 
 struct evpl_http_server {

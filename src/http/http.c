@@ -783,6 +783,17 @@ evpl_http_event(
                 request = next;
             }
 
+            if (!http_conn->is_server && http_conn->closed_callback) {
+                http_conn->closed_callback(http_conn->agent, http_conn,
+                                           http_conn->private_data);
+            }
+
+            /* A flush may still be deferred -- a request dispatched earlier in
+             * this loop iteration (timers run before pending closes), or
+             * re-armed by the HTTP/2 teardown above -- and must not run on the
+             * freed connection. */
+            evpl_remove_deferral(evpl, &http_conn->flush);
+
             DL_DELETE(http_conn->agent->conns, http_conn);
             evpl_free(http_conn);
         }
@@ -1224,6 +1235,14 @@ evpl_http_client_close(
 {
     evpl_close(agent->evpl, conn->bind);
 } /* evpl_http_client_close */
+
+SYMBOL_EXPORT void
+evpl_http_client_set_closed_callback(
+    struct evpl_http_conn             *conn,
+    evpl_http_client_closed_callback_t callback)
+{
+    conn->closed_callback = callback;
+} /* evpl_http_client_set_closed_callback */
 
 SYMBOL_EXPORT struct evpl_http_request *
 evpl_http_request_create(

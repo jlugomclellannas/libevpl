@@ -28,3 +28,10 @@ void
 evpl_defer(
     struct evpl          *evpl,
     struct evpl_deferral *deferral);
+
+/* Cancel a deferral if it is armed (a no-op otherwise), e.g. before freeing
+ * the object it would run on. */
+void
+evpl_remove_deferral(
+    struct evpl          *evpl,
+    struct evpl_deferral *deferral);

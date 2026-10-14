@@ -17,25 +17,83 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "evpl/evpl.h"
 #include "evpl/evpl_http.h"
 #include "evpl/evpl_otel.h"
 
 #include "core/macros.h"
+#include "core/logging.h"
 
 #include "oteltracing.h"
 
 #define OTEL_EXPORT_PATH \
     "/opentelemetry.proto.collector.trace.v1.TraceService/Export"
 
+#define evpl_otel_info(...) evpl_info("otel", __FILE__, __LINE__, __VA_ARGS__)
+
+#define OTEL_RECONNECT_MIN_NS 1000000000ULL    /* 1 s  */
+#define OTEL_RECONNECT_MAX_NS 30000000000ULL   /* 30 s */
+
 struct evpl_otel_exporter {
     struct evpl            *evpl;
     struct evpl_http_agent *agent;
     struct evpl_endpoint   *endpoint;
-    struct evpl_http_conn  *conn;
+    struct evpl_http_conn  *conn;             /* NULL while disconnected */
+    uint64_t                retry_at;         /* monotonic ns of the next connect */
+    uint64_t                backoff;          /* wait after the next failure */
+    unsigned long long      dropped;          /* batches dropped while down */
+    int                     down;             /* lost the collector; log once */
     char                    authority[256];   /* host:port for the Host header */
 };
+
+static uint64_t
+otel_now_ns(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000ULL + (uint64_t) ts.tv_nsec;
+} /* otel_now_ns */
+
+/* The connection closed (collector gone, or the connect failed): forget it
+ * and try again after the backoff. */
+static void
+otel_conn_closed(
+    struct evpl_http_agent *agent,
+    struct evpl_http_conn  *conn,
+    void                   *private_data)
+{
+    struct evpl_otel_exporter *exporter = private_data;
+
+    if (exporter->conn != conn) {
+        return;
+    }
+    exporter->conn     = NULL;
+    exporter->retry_at = otel_now_ns() + exporter->backoff;
+    if (!exporter->down) {
+        evpl_otel_info("OTLP collector %s unreachable; dropping spans, "
+                       "reconnecting in %llu ms", exporter->authority,
+                       (unsigned long long) (exporter->backoff / 1000000));
+        exporter->down = 1;
+    }
+    exporter->backoff = exporter->backoff * 2 > OTEL_RECONNECT_MAX_NS ?
+        OTEL_RECONNECT_MAX_NS : exporter->backoff * 2;
+} /* otel_conn_closed */
+
+static void
+otel_connect(struct evpl_otel_exporter *exporter)
+{
+    exporter->conn = evpl_http_client_connect(exporter->agent,
+                                              EVPL_STREAM_SOCKET_TCP,
+                                              exporter->endpoint,
+                                              EVPL_HTTP_VERSION_HTTP2,
+                                              exporter);
+    if (exporter->conn) {
+        evpl_http_client_set_closed_callback(exporter->conn, otel_conn_closed);
+    }
+} /* otel_connect */
 
 /*
  * Per-request callback.  The OTLP gRPC response body is small (an empty/partial
@@ -54,9 +112,10 @@ otel_request_notify(
     void                       *notify_data,
     void                       *private_data)
 {
-    struct evpl_iovec iov[8];
-    uint64_t          avail;
-    int               niov, i;
+    struct evpl_otel_exporter *exporter = notify_data;
+    struct evpl_iovec          iov[8];
+    uint64_t                   avail;
+    int                        niov, i;
 
     switch (notify_type) {
         case EVPL_HTTP_NOTIFY_RECEIVE_DATA:
@@ -71,9 +130,18 @@ otel_request_notify(
                 avail = evpl_http_request_get_data_avail(request);
             }
             break;
+        case EVPL_HTTP_NOTIFY_RESPONSE_COMPLETE:
+            /* The collector answered: the connection is good again. */
+            exporter->backoff = OTEL_RECONNECT_MIN_NS;
+            if (exporter->down) {
+                evpl_otel_info("OTLP collector %s reachable again (%llu batches "
+                               "dropped in all)", exporter->authority,
+                               exporter->dropped);
+                exporter->down = 0;
+            }
+            break;
         case EVPL_HTTP_NOTIFY_RESPONSE_HEADERS:
         case EVPL_HTTP_NOTIFY_WANT_DATA:
-        case EVPL_HTTP_NOTIFY_RESPONSE_COMPLETE:
             break;
     } /* switch */
 } /* otel_request_notify */
@@ -88,6 +156,18 @@ otel_http_transport(
     struct evpl_otel_exporter *exporter = priv;
     struct evpl_http_request  *request;
     struct evpl_iovec          iov;
+
+    if (!exporter->conn) {
+        if (otel_now_ns() < exporter->retry_at) {
+            exporter->dropped++;
+            return;
+        }
+        otel_connect(exporter);
+        if (!exporter->conn) {
+            exporter->dropped++;
+            return;
+        }
+    }
 
     request = evpl_http_request_create(exporter->conn,
                                        EVPL_HTTP_REQUEST_TYPE_POST,
@@ -120,14 +200,11 @@ evpl_otel_exporter_create(
     exporter->evpl     = evpl;
     exporter->agent    = evpl_http_init(evpl);
     exporter->endpoint = evpl_endpoint_create(host, port);
-    exporter->conn     = evpl_http_client_connect(exporter->agent,
-                                                  EVPL_STREAM_SOCKET_TCP,
-                                                  exporter->endpoint,
-                                                  EVPL_HTTP_VERSION_HTTP2,
-                                                  exporter);
+    exporter->backoff  = OTEL_RECONNECT_MIN_NS;
 
     snprintf(exporter->authority, sizeof(exporter->authority), "%s:%d",
              host, port);
+    otel_connect(exporter);
 
     otel_set_transport(otel_http_transport, exporter);
 
@@ -140,12 +217,22 @@ evpl_otel_exporter_flush(struct evpl_otel_exporter *exporter)
     return otel_drain();
 } /* evpl_otel_exporter_flush */
 
+SYMBOL_EXPORT unsigned long long
+evpl_otel_exporter_dropped(struct evpl_otel_exporter *exporter)
+{
+    return exporter->dropped;
+} /* evpl_otel_exporter_dropped */
+
 SYMBOL_EXPORT void
 evpl_otel_exporter_destroy(struct evpl_otel_exporter *exporter)
 {
     otel_set_transport(NULL, NULL);
 
-    evpl_http_client_close(exporter->agent, exporter->conn);
+    if (exporter->conn) {
+        /* our own close: the exporter is going away, so no callback */
+        evpl_http_client_set_closed_callback(exporter->conn, NULL);
+        evpl_http_client_close(exporter->agent, exporter->conn);
+    }
     evpl_http_destroy(exporter->agent);
     evpl_endpoint_close(exporter->endpoint);
     free(exporter);

@@ -173,6 +173,24 @@ evpl_http_client_close(
     struct evpl_http_agent *agent,
     struct evpl_http_conn  *conn);
 
+/*
+ * Called once when a client connection closes -- the peer went away, the
+ * connect failed, or evpl_http_client_close() -- with the private_data given to
+ * evpl_http_client_connect().  The connection, and any request still in flight
+ * on it, is freed as soon as the callback returns, so the caller must forget
+ * the pointer.  Runs on the agent's evpl thread.
+ */
+typedef void (*evpl_http_client_closed_callback_t)(
+    struct evpl_http_agent *agent,
+    struct evpl_http_conn  *conn,
+    void                   *private_data);
+
+/* Set (or, with NULL, clear) the closed callback of a client connection. */
+void
+evpl_http_client_set_closed_callback(
+    struct evpl_http_conn             *conn,
+    evpl_http_client_closed_callback_t callback);
+
 struct evpl_http_request *
 evpl_http_request_create(
     struct evpl_http_conn      *conn,

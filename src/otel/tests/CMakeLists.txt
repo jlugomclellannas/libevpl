@@ -32,3 +32,6 @@ set_source_files_properties(${OTEL_TEST_PB_SRCS} PROPERTIES COMPILE_OPTIONS -Wno
 unit_test(otel export otel_export.c ${OTEL_TEST_PB_SRCS})
 target_include_directories(otel_export PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(otel_export evpl_otel evpl_http oteltracing-c ${PROTOBUF_C_LIB})
+
+unit_test(otel reconnect otel_reconnect.c)
+target_link_libraries(otel_reconnect evpl_otel evpl_http oteltracing-c)

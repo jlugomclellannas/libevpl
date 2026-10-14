@@ -28,6 +28,11 @@ struct evpl_otel_exporter;
  * connection to the collector at host:port (typically 4317), and register it as
  * the oteltracing-c transport.  otel_init() must have been called first.
  * Returns NULL on failure (e.g. tracing not initialized).
+ *
+ * The collector may come and go: when the connection closes (or cannot be
+ * made), batches are dropped and counted (evpl_otel_exporter_dropped) and the
+ * exporter reconnects on a later flush, backing off from 1 s to 30 s until a
+ * batch is accepted again.
  */
 struct evpl_otel_exporter *
 evpl_otel_exporter_create(
@@ -42,6 +47,11 @@ evpl_otel_exporter_create(
  */
 int
 evpl_otel_exporter_flush(
+    struct evpl_otel_exporter *exporter);
+
+/* Batches dropped because the collector was unreachable, since creation. */
+unsigned long long
+evpl_otel_exporter_dropped(
     struct evpl_otel_exporter *exporter);
 
 /* Close the collector connection and free the exporter. */
